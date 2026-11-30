@@ -38,6 +38,7 @@ const fails = []
 const LINKS = process.env.ONLY === 'links'
 // ONLY=parity:只走 ⑯(白板的用法:快捷键、自定义颜色、笔尾橡皮、手指连点两下),自己画自己擦,不靠前面留下的东西。
 const PARITY = process.env.ONLY === 'parity'
+const ANNOTATION_ACTIONS = process.env.ONLY === 'annotation-actions'
 const SELECTION = process.env.ONLY === 'selection'
 const MARK_ALIGNMENT = process.env.ONLY === 'mark-alignment'
 // ONLY=stage:摆台。起一份**看得见**的隔离实例(库名「ZZ-验收库」,里面一篇四页的论文样张和一条空笔记),装好本仓的插件就停住,
@@ -166,6 +167,11 @@ async function main() {
   if (process.env.PLUGIN_SRC) fs.cpSync(process.env.PLUGIN_SRC, plug, { recursive: true })
   else for (const f of ['main.js', 'manifest.json']) fs.copyFileSync(path.join(HERE, f), path.join(plug, f))
   const sidecar = path.join(vault, FOLDER, `.${PDF}.annot.json`)
+  if (ANNOTATION_ACTIONS) fs.writeFileSync(sidecar, JSON.stringify({
+    version: 1, fingerprint: 'fixture', ink: {},
+    annots: [{ id: 'note', type: 'note', page: 0, color: '#ffd400', rect: [120, 640, 120, 640],
+      comment: 'Sticky note to discuss', tags: ['review'], created: '2026-11-30', modified: '2026-11-30' }],
+  }))
   let hasInk = false
   const readSidecar = () => (fs.existsSync(sidecar) ? JSON.parse(fs.readFileSync(sidecar, 'utf8')) : null)
   const pdfBefore = fs.readFileSync(path.join(vault, FOLDER, PDF))
@@ -173,7 +179,7 @@ async function main() {
 
   const stub = await startStubEngine({
     handle: async ({ path: route, method, body }) => {
-      if (SELECTION && method === 'GET' && /^\/agent\/sessions\/[^/]+\/detail$/.test(route)) return { session: stub.state.sessions.find(s => s.id === route.split('/')[3]) }
+      if ((SELECTION || ANNOTATION_ACTIONS) && method === 'GET' && /^\/agent\/sessions\/[^/]+\/detail$/.test(route)) return { session: stub.state.sessions.find(s => s.id === route.split('/')[3]) }
       if (route !== '/agent/inline' || method !== 'POST') return undefined
       const answer = `译文:${String((await body()).selection).slice(0, 12)}`
       return sse([{ type: 'delta', text: answer }, { type: 'done', content: answer, toolCallText: false }])
@@ -189,6 +195,29 @@ async function main() {
     win.on('pageerror', (e) => console.log(`[pageerror] ${e}`)); win.on('console', (m) => { if (m.type() === 'error') console.log(`[console.error] ${m.text()}`) })
     await new Promise((r) => { app.on('close', r); process.on('SIGINT', r); process.on('SIGTERM', r) })
     await app.close().catch(() => {}); await stub.close?.(); return
+  }
+  if (ANNOTATION_ACTIONS) {
+    try {
+      await win.evaluate(() => { Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__clip = text } }) })
+      const links = `[[${FOLDER}/${PDF}#page=1|`
+      await win.locator('.pr-note[data-a="note"]').click()
+      await win.locator('.pr-card [data-pop="copy-annotation"]').click()
+      const copied = await until(() => win.evaluate(() => window.__clip))
+      check('Page card copies the note, tags and the vault-relative page link', copied?.includes('Sticky note to discuss') && copied.includes('#review') && copied.includes(links), copied)
+      await win.keyboard.press('Escape')
+      await win.locator('.pr-list [data-id="note"] [data-share="copy"]').click()
+      check('Sidebar copy contains the same annotation', await win.evaluate(() => window.__clip) === copied)
+      const ask = win.locator('.pr-list [data-id="note"] [data-share="ask"]')
+      await ask.focus()
+      await ask.press('Enter')
+      check('Sidebar Ask Tangu adds the annotation to the chat draft', !!await until(() => askLanded(win, 'Sticky note to discuss'), 8000), await askWhere(win))
+    } finally {
+      await app.close()
+      await stub.close?.()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+    check('No page errors', errors.length === 0, errors.join(' | '))
+    process.exit(fails.length ? 1 : 0)
   }
   if (SELECTION || fixture) {
     try {
@@ -336,9 +365,9 @@ async function main() {
     // ④ 引用:复制到剪贴板(到笔记里自己粘贴);不再有读书笔记
     // 剪贴板换成页面里的一个变量:台架不碰这台机器上真的剪贴板。
     await win.evaluate(() => { window.__clip = null; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (s) => { window.__clip = s } }) })
-    await win.locator('.pr-card [data-pop="cite"]').click()
+    await win.locator('.pr-card [data-pop="copy-annotation"]').click()
     const clip = await until(() => win.evaluate(() => window.__clip))
-    check('④ 引用复制到剪贴板:引文、页码链接和评论', !!clip && clip.includes(`> ${S1}`) && clip.includes(`[[${PDF}#page=1|`) && clip.includes('核心论点'), String(clip))
+    check('④ 引用复制到剪贴板:引文、页码链接和评论', !!clip && clip.includes(`> ${S1}`) && clip.includes(`[[${FOLDER}/${PDF}#page=1|`) && clip.includes('核心论点'), String(clip))
     await win.waitForTimeout(600)
     const mds = fs.readdirSync(vault, { recursive: true }).map(String).filter((f) => f.endsWith('.md'))
     check('④ 没有读书笔记:工具栏上没有那颗按钮,库里也没多出笔记', await win.locator('.pr-toolbar [data-act="note"]').count() === 0 && !readSidecar().note && mds.join() === '选题.md', mds.join(' | '))

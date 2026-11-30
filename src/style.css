@@ -253,7 +253,10 @@
 .pr-md .md-body > :first-child { margin-top: 0; }
 .pr-md .md-body > :last-child { margin-bottom: 0; }
 .pr-md .md-body p { margin: 0 0 4px; }
-.pr-item:focus-visible { outline: 2px solid var(--accent-ink, var(--accent)); outline-offset: 1px; }
+.pr-item-open, .pr-list-actions { display: inline-flex; align-items: center; gap: 6px; }
+.pr-list-actions { flex: none; gap: 2px; }
+.pr-list-actions .pr-ibtn { height: 22px; width: 22px; }
+.pr-item-open:focus-visible { outline: 2px solid var(--accent-ink, var(--accent)); outline-offset: 1px; }
 .pr-item .pr-tags span { font-size: var(--ui-font-caption, 11px); line-height: 18px; padding: 0 7px; border-radius: var(--radius-pill); border: 1px solid var(--border); color: var(--text-muted); }
 .pr-outline { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 0; }
 .pr-chat { flex: 1 1 auto; min-height: 0; height: 100%; }

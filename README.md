@@ -15,6 +15,7 @@ Forsion 的 PDF 阅读 / 批注插件,读文献用:划线、批注、标签、�
 - **选中文字浮出的是 Forsion 共用的划线条**(2.13.3 之后的桌面版本):本插件的颜色、下划线、删除线、写批注、复制、复制引用排在前面,
   后面是问 Tangu、翻译(结果在选区下面的卡片里)和其他插件加的动作(⋯),和聊天、笔记里是同一条。用的是宿主的 `ctx.ui.mountSelectionBar`;
   2.13.3 及更早的版本上仍是本插件自己的浮条,按钮一样,只是没有翻译和 ⋯。
+- **批注卡、图形菜单和右栏批注列表**都能「复制批注」或「问 Tangu」。内容包括已有的引文、备注、标签和页码；「问 Tangu」放进对话草稿。
 - **引用是复制**。「复制引用」把原文、回到这一页的链接(`[[x.pdf#page=3|第 3 页]]`)和评论放进剪贴板,到笔记里自己粘贴;插件不替你建笔记。
 - **工具浮在页面上**:顶上居中的工具岛(抓手 / 选择 / 高亮、下划线、便签、文字 / 形状、手写、橡皮),拿着什么工具,「下一笔」的颜色、笔、粗细就在岛下面那一排;
   按住空格或用鼠标中键随时拖页面。窄处工具岛停到底下。
@@ -111,6 +112,7 @@ node .claude/hooks/devlock.cjs run --vehicle=e2e --what="PDF 阅读器插件冒�
 - **Handwriting and shapes are whiteboard elements**, so in the select tool they can be picked, moved, resized and box-selected, and the eraser removes anything (with undo). These need a desktop version newer than 2.13.1; on 2.13.1 and earlier the three buttons do not appear and everything else works.
 - **Whiteboard habits carry over.** Tool keys follow the whiteboard: `V` select, `P` / `X` draw, `E` eraser (press again to return to the previous tool), `R` `O` `A` `L` shapes, `T` text, plus `H` highlight, `U` underline, `N` note; digits follow the toolbar order. The last dot in every color row is a color picker, and recently picked colors stay next to it. Flip the stylus to erase; in pen mode a double tap with a finger toggles the eraser.
 - **Selecting text brings up Forsion's shared selection bar** (desktop versions newer than 2.13.3): the plugin's colors, underline, strikethrough, comment, copy and copy-quote come first, followed by Ask Tangu, Translate (the result shows in a card under the selection) and actions other plugins add (⋯), the same bar as in chat and notes. On 2.13.3 and earlier the plugin keeps its own popup with the same buttons, minus Translate and ⋯.
+- **Annotation cards, shape menus, and the annotation list** offer Copy annotation and Ask Tangu. They include the available quote, comment, tags and page reference. Ask Tangu adds the annotation to the chat draft.
 - **Quoting is copying.** "Copy quote" puts the text, a link back to the page and your comment on the clipboard.
 - **It ships empty**: no sample PDF, no demo annotations.
 

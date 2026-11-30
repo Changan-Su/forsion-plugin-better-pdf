@@ -5,6 +5,8 @@ import { t } from './i18n'
 import { shapeColor, shapeNote, visualBoundsOf } from './shape'
 
 type Panel = 'color' | 'note' | 'more'
+const shareButtons = () => button('copy-annotation', t('annotation.copy'), icon('copy'), 'pr-ibtn')
+  + button('ask', t('sel.ask'), icon('message-circle'), 'pr-ibtn')
 const button = (action: string, label: string, contents: string, className = 'pr-pbtn'): string =>
   `<button type="button" class="${className}" data-shape-action="${action}" aria-label="${esc(label)}" title="${esc(label)}">${contents}</button>`
 
@@ -69,7 +71,7 @@ export class ShapeActions {
           (selected.length === 1 ? button('note', labels.note, `${icon('message-circle')} ${esc(labels.note)}`, 'pr-pbtn txt') : '') +
           button('more', labels.more, icon('ellipsis'), 'pr-ibtn')
         if (readonly) this.bar.querySelectorAll<HTMLButtonElement>('button').forEach(b => {
-          b.disabled = b.dataset.shapeAction !== 'note' || !note
+          b.disabled = b.dataset.shapeAction === 'color' || (b.dataset.shapeAction === 'note' && !note)
         })
         if (focus) this.bar.querySelector<HTMLElement>(`[data-shape-action="${focus}"]`)?.focus({ preventScroll: true })
       }
@@ -132,7 +134,16 @@ export class ShapeActions {
     event.stopPropagation()
     const value = target?.dataset.v ?? ''
     const selected = this.selected()
-    if (!selected.length || (this.r.doc?.readonly && action !== 'note' && action !== 'close')) return
+    if (!selected.length) return
+    if (action === 'copy-annotation' || action === 'ask') {
+      const content = selected.length === 1 && this.r.shapeContent(selected[0].id)
+      if (content) {
+        if (action === 'copy-annotation') this.r.copyAnnotation(content)
+        else this.r.askAnnotation(content)
+      }
+      return
+    }
+    if (this.r.doc?.readonly && !['note', 'more', 'close'].includes(action)) return
     switch (action) {
       case 'color': case 'note': case 'more':
         if (this.panelKind === action) this.closePanel(true)
@@ -184,15 +195,16 @@ export class ShapeActions {
       const rectangles = selected.filter(e => e.type === 'rectangle')
       const corners = rectangles.length ? `<div class="pr-penrow">${(['sharp', 'round'] as const).map(v =>
         `<button type="button" class="pr-btn pr-tool${rectangles.every(e => !!e.roundness === (v === 'round')) ? ' on' : ''}" data-shape-action="corners" data-v="${v}">${esc(t(`shape.${v}`))}</button>`).join('')}</div>` : ''
-      this.panel.innerHTML = `<div class="pr-shape-style"><span>${esc(t('tool.width'))}</span><div class="pr-widths">${widths}</div></div>${corners}` +
-        button('delete', t('shape.delete'), `${icon('trash-2')} ${esc(t('shape.delete'))}`)
+      this.panel.innerHTML = (selected.length === 1 ? shareButtons() : '') +
+        (this.r.doc?.readonly ? '' : `<div class="pr-shape-style"><span>${esc(t('tool.width'))}</span><div class="pr-widths">${widths}</div></div>${corners}` +
+        button('delete', t('shape.delete'), `${icon('trash-2')} ${esc(t('shape.delete'))}`))
     } else {
       this.panel.setAttribute('aria-label', t('shape.editNote'))
       const page = Object.entries(this.r.doc?.data.ink ?? {}).find(([, els]) => els.some(e => e.id === first.id))?.[0]
       const readonly = this.r.doc?.readonly
       const note = shapeNote(first)
       this.panel.innerHTML = `<div class="pr-card pr-shape-card">
-        <div class="pr-card-top">${readonly ? '' : colorControl(shapeColor(first))}<span>${esc(t(`shape.${first.type}`))}</span><span class="pr-flex"></span>${button('close', t('shape.close'), icon('x'), 'pr-ibtn')}</div>
+        <div class="pr-card-top">${readonly ? '' : colorControl(shapeColor(first))}<span>${esc(t(`shape.${first.type}`))}</span><span class="pr-flex"></span>${shareButtons()}${button('close', t('shape.close'), icon('x'), 'pr-ibtn')}</div>
         ${readonly ? `<div class="pr-card-body pr-cmt">${esc(note)}</div>` : richNotes() ? '<div class="pr-card-body pr-card-md"></div>' : `<textarea class="pr-card-body" rows="3" aria-label="${esc(t('card.placeholder'))}" placeholder="${esc(t('card.placeholder'))}"></textarea>`}
         ${page !== undefined ? `<div class="pr-card-foot"><span class="pr-flex"></span>${esc(t('card.page', { n: Number(page) + 1 }))}</div>` : ''}
       </div>`
