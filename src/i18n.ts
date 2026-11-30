@@ -62,6 +62,7 @@ const M: Record<string, [string, string]> = {
   'sel.comment': ['写批注', 'Add a comment'],
   'sel.copy': ['复制', 'Copy'],
   'sel.cite': ['复制引用', 'Copy quote'],
+  'annotation.copy': ['复制批注', 'Copy annotation'],
   'sel.ask': ['问 Tangu', 'Ask Tangu'],
 
   'card.placeholder': ['写点什么…', 'Write a comment…'],
@@ -111,7 +112,7 @@ const M: Record<string, [string, string]> = {
   'state.error': ['无法打开这份 PDF', 'Could not open this PDF'],
   'state.retry': ['重试', 'Retry'],
 
-  'cite.copied': ['引用已复制,到笔记里粘贴即可', 'Quote copied — paste it into a note'],
+  'cite.copied': ['引用已复制', 'Quote copied'],
   'note.pageLink': ['第 {n} 页', 'p. {n}'],
   'ask.copied': ['已复制,粘贴到对话里即可', 'Copied — paste it into a conversation'],
   'copy.done': ['已复制', 'Copied'],

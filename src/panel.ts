@@ -25,6 +25,11 @@ const empty = (text: string): string => `<div class="pr-panel-empty">${esc(text)
 
 const SHAPE_ICON: Record<string, string> = { rectangle: 'square', ellipse: 'circle', arrow: 'move-up-right', line: 'minus' }
 
+const listActions = (): string => `<span class="pr-list-actions">
+  <button type="button" class="pr-ibtn" data-share="copy" aria-label="${esc(t('annotation.copy'))}" title="${esc(t('annotation.copy'))}">${icon('copy', 12)}</button>
+  <button type="button" class="pr-ibtn" data-share="ask" aria-label="${esc(t('sel.ask'))}" title="${esc(t('sel.ask'))}">${icon('message-circle', 12)}</button>
+</span>`
+
 export function mountAnnots(host: HTMLElement): () => void {
   host.innerHTML = '<div class="pr-panel"><div class="pr-listhead"><b></b><input class="pr-listfilter" type="search"></div><div class="pr-list"></div></div>'
   const head = host.querySelector('.pr-listhead') as HTMLElement, count = head.querySelector('b')!, input = head.querySelector('input')!, list = host.querySelector('.pr-list') as HTMLElement
@@ -64,8 +69,8 @@ export function mountAnnots(host: HTMLElement): () => void {
     for (const a of doc.sorted()) {
       if (!match(a.text, a.comment, ...(a.tags ?? []).map((g) => `#${g}`))) continue
       if (rich && a.comment) comments.set(a.id, a.comment)
-      items.push({ page: a.page, html: `<div class="pr-item${a.id === r.selected ? ' sel' : ''}" role="button" tabindex="0" data-id="${a.id}" style="--c:${a.color}">
-        <span class="pr-item-top"><span class="pr-kind">${icon(KIND_ICON[a.type], 11)}</span><span>${esc(t(`kind.${a.type}`))} · ${esc(t('card.page', { n: a.page + 1 }))}</span><span class="pr-flex"></span><span>${esc(fmtTime(a.created))}</span></span>
+      items.push({ page: a.page, html: `<div class="pr-item${a.id === r.selected ? ' sel' : ''}" role="group" data-id="${a.id}" style="--c:${a.color}">
+        <span class="pr-item-top"><span class="pr-item-open" role="button" tabindex="0"><span class="pr-kind">${icon(KIND_ICON[a.type], 11)}</span><span>${esc(t(`kind.${a.type}`))} · ${esc(t('card.page', { n: a.page + 1 }))}</span></span><span class="pr-flex"></span><span>${esc(fmtTime(a.created))}</span>${listActions()}</span>
         ${a.text ? `<span class="${a.type === 'text' ? 'pr-cmt' : 'pr-quote'}">${esc(a.text)}</span>` : ''}${a.comment ? (rich ? `<span data-md="${a.id}"></span>` : `<span class="pr-cmt">${esc(a.comment)}</span>`) : ''}
         ${a.tags?.length ? `<span class="pr-tags">${a.tags.map((g) => `<span>#${esc(g)}</span>`).join('')}</span>` : ''}</div>` })
     }
@@ -76,8 +81,8 @@ export function mountAnnots(host: HTMLElement): () => void {
       const id = esc(String(element.id))
       const md = `shape:${element.id}`
       if (rich && note) comments.set(md, note)
-      items.push({ page, html: `<div class="pr-item${shapeSelection.includes(element.id) ? ' sel' : ''}" role="button" tabindex="0" data-shape-id="${id}" style="--c:${shapeColor(element)}">
-        <span class="pr-item-top"><span class="pr-kind">${icon(SHAPE_ICON[element.type], 11)}</span><span>${esc(name)} · ${esc(t('card.page', { n: page + 1 }))}</span></span>
+      items.push({ page, html: `<div class="pr-item${shapeSelection.includes(element.id) ? ' sel' : ''}" role="group" data-shape-id="${id}" style="--c:${shapeColor(element)}">
+        <span class="pr-item-top"><span class="pr-item-open" role="button" tabindex="0"><span class="pr-kind">${icon(SHAPE_ICON[element.type], 11)}</span><span>${esc(name)} · ${esc(t('card.page', { n: page + 1 }))}</span></span><span class="pr-flex"></span>${listActions()}</span>
         ${note ? (rich ? `<span data-md="${esc(md)}"></span>` : `<span class="pr-cmt">${esc(note)}</span>`) : ''}</div>` })
     }
     let inkPages = 0
@@ -85,8 +90,8 @@ export function mountAnnots(host: HTMLElement): () => void {
       if (!els.some(element => !isShape(element))) continue
       inkPages++
       if (filter) continue
-      items.push({ page: Number(p), html: `<div class="pr-item" role="button" tabindex="0" data-page="${Number(p) + 1}" style="--c:#2b4acb">
-        <span class="pr-item-top"><span class="pr-kind">${icon(KIND_ICON.ink, 11)}</span><span>${esc(t('kind.ink'))} · ${esc(t('card.page', { n: Number(p) + 1 }))}</span></span>
+      items.push({ page: Number(p), html: `<div class="pr-item" role="group" data-page="${Number(p) + 1}" style="--c:#2b4acb">
+        <span class="pr-item-top"><span class="pr-item-open" role="button" tabindex="0"><span class="pr-kind">${icon(KIND_ICON.ink, 11)}</span><span>${esc(t('kind.ink'))} · ${esc(t('card.page', { n: Number(p) + 1 }))}</span></span><span class="pr-flex"></span>${listActions()}</span>
         <span class="pr-inkthumb">${r.ink?.thumb(Number(p)) ?? ''}</span></div>` })
     }
     count.textContent = t('list.count', { n: doc.data.annots.length + inkPages + shapes.length })
@@ -104,12 +109,21 @@ export function mountAnnots(host: HTMLElement): () => void {
     if (tg.closest('.pr-md a')) return // 附言里的双链 / 链接:交给它自己,不跳到这条批注
     const b = tg.closest<HTMLElement>('.pr-item'), r = getActive()
     if (!b || !r) return
+    const share = tg.closest<HTMLButtonElement>('button[data-share]')
+    if (share) {
+      const annot = r.doc?.data.annots.find(a => a.id === b.dataset.id)
+      const content = annot ? r.annotationContent(annot) : b.dataset.shapeId ? r.shapeContent(b.dataset.shapeId)
+        : b.dataset.page ? { page: Number(b.dataset.page) - 1, label: t('kind.ink') } : undefined
+      if (content && share.dataset.share === 'copy') r.copyAnnotation(content)
+      if (content && share.dataset.share === 'ask') r.askAnnotation(content)
+      return
+    }
     if (b.dataset.id) r.reveal(b.dataset.id)
     else if (b.dataset.shapeId) r.revealShape(b.dataset.shapeId)
     else if (b.dataset.page) r.viewer.currentPageNumber = Number(b.dataset.page)
   }
   list.addEventListener('click', open)
-  list.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).matches('.pr-item')) { e.preventDefault(); open(e) } })
+  list.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).matches('.pr-item-open')) { e.preventDefault(); open(e) } })
   const off = follow(draw)
   return () => { off(); keepMds(new Map()) }
 }

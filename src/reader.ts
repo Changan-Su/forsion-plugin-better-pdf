@@ -9,7 +9,7 @@ import { t } from './i18n'
 import { tooltips } from './tooltips'
 import { InkLayer, inkAvailable } from './ink'
 import { ShapeActions } from './shapeActions'
-import { isShape, visualBoundsOf, type ShapeEdit } from './shape'
+import { isShape, shapeNote, visualBoundsOf, type ShapeEdit } from './shape'
 import { exportAnnotated } from './export'
 import { buildOutline, currentIndex, type Toc } from './outline'
 import { ToolSession, isDiscrete, markColors, type PdfTool, type MarkTool } from './toolSession'
@@ -61,6 +61,15 @@ function remember(c: string): void {
   recent = [c, ...recent.filter((x) => x !== c)].slice(0, 3)
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)) } catch { /* 存不上:只记这一程 */ }
 }
+export type PdfAnnotationContent = {
+  page: number
+  label: string
+  text?: string
+  comment?: string
+  tags?: string[]
+  isQuote?: boolean
+}
+
 type AnnotationFields = Pick<Annot, 'color' | 'comment' | 'tags' | 'text'>
 interface AnnotationEdit { id: string; before: Partial<AnnotationFields>; after: Partial<AnnotationFields> }
 interface Step {
@@ -1447,7 +1456,7 @@ export class Reader {
     if (!a || !anchor) return
     const ib = (act: string, ic: string, tip: string): string => `<button class="pr-ibtn" data-pop="${act}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon(ic, 14)}</button>`
     const pop = el(`<div class="pr-pop pr-card" data-kind="card">
-      <div class="pr-card-top"><button class="pr-color-trigger" data-pop="color-menu" aria-label="${esc(t('tool.color'))}" aria-haspopup="menu"><span class="pr-color-current" style="--c:${a.color}"></span>${icon('chevron-down', 12)}</button><span class="pr-flex"></span>${a.text || a.comment ? ib('cite', 'text-quote', t('sel.cite')) + ib('ask', 'message-circle', t('sel.ask')) : ''}${ib('delete', 'trash-2', t('card.delete'))}</div>
+      <div class="pr-card-top"><button class="pr-color-trigger" data-pop="color-menu" aria-label="${esc(t('tool.color'))}" aria-haspopup="menu"><span class="pr-color-current" style="--c:${a.color}"></span>${icon('chevron-down', 12)}</button><span class="pr-flex"></span>${ib('copy-annotation', 'copy', t('annotation.copy'))}${ib('ask', 'message-circle', t('sel.ask'))}${ib('delete', 'trash-2', t('card.delete'))}</div>
       <div class="pr-card-colors pr-color-menu" hidden></div>
       ${richNotes() ? '<div class="pr-card-body pr-card-md"></div>' : `<textarea class="pr-card-body" rows="2" placeholder="${esc(t('card.placeholder'))}"></textarea>`}
       <div class="pr-card-foot"><span class="pr-tags"></span><span class="pr-flex"></span><span>${esc(t('card.page', { n: a.page + 1 }))} · ${esc(fmtTime(a.created))}</span></div>
@@ -1473,14 +1482,21 @@ export class Reader {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pop]')
       if (!b) return
       const act = b.dataset.pop
+      if (this.doc?.readonly && act !== 'copy-annotation' && act !== 'ask') return
       if (act === 'color-menu') { const palette = pop.querySelector<HTMLElement>('.pr-card-colors')!; palette.hidden = !palette.hidden; if (!palette.hidden) palette.innerHTML = this.dotsHtml(a.color, 'color') }
       else if (act === 'delete') {
         this.closePop()
         const removed = this.removeAnnotations([id])
         if (removed.length) this.recordStep({ board: false, removed })
       }
-      else if (act === 'cite') this.cite(a)
-      else if (act === 'ask') this.ask([a.text, a.comment].filter(Boolean).join('\n\n'), a.page + 1)
+      else if (act === 'copy-annotation' || act === 'ask') {
+        this.finishCommentEdit()
+        const current = this.doc?.data.annots.find(item => item.id === id)
+        if (!current) return
+        const content = this.annotationContent(current)
+        if (act === 'copy-annotation') this.copyAnnotation(content)
+        else this.askAnnotation(content)
+      }
       else if (act === 'untag') { this.finishCommentEdit(); this.editAnnotation(a, 'tags', (a.tags ?? []).filter((_, i) => i !== Number(b.dataset.i))); drawTags(true) }
       else if (act === 'tag') {
         const input = el<HTMLInputElement>(`<input class="pr-taginput" placeholder="${esc(t('card.tagPlaceholder'))}">`)
@@ -1913,6 +1929,32 @@ export class Reader {
   }
 
   // ── 引用 / 问 Tangu ──────────────────────────────────────────────────────────────
+  /** Text from a saved mark is useful even when it contains no selected PDF text. */
+  annotationContent(a: Pick<Annot, 'type' | 'page' | 'text' | 'comment' | 'tags'>): PdfAnnotationContent {
+    return { ...a, label: t(`kind.${a.type}`), isQuote: isTextMarkup(a.type) }
+  }
+
+  shapeContent(id: string): PdfAnnotationContent | undefined {
+    for (const [page, elements] of Object.entries(this.doc?.data.ink ?? {})) {
+      const element = elements.find(e => e.id === id && isShape(e))
+      if (element) return { page: Number(page), label: t(`shape.${element.type}`), comment: shapeNote(element) }
+    }
+  }
+
+  copyAnnotation(a: PdfAnnotationContent): void {
+    const label = t('card.page', { n: a.page + 1 })
+    const link = `[[${this.pdfPath}#page=${a.page + 1}|${label}]]`
+    const text = a.isQuote && a.text ? a.text.trim().split(/\r?\n/).map(line => `> ${line}`).join('\n') : a.text?.trim()
+    const tags = a.tags?.length ? a.tags.map(tag => `#${tag}`).join(' ') : ''
+    void navigator.clipboard?.writeText([a.label, text, a.comment?.trim(), tags, link].filter(Boolean).join('\n\n'))
+      .then(() => ctx.notify?.(t('cite.copied'), { level: 'success' }), () => {})
+  }
+
+  askAnnotation(a: PdfAnnotationContent): void {
+    const tags = a.tags?.length ? a.tags.map(tag => `#${tag}`).join(' ') : ''
+    this.ask([a.label, a.text?.trim(), a.comment?.trim(), tags].filter(Boolean).join('\n\n'), a.page + 1)
+  }
+
   /** 引用:原文 + 回到这一页的链接 + 评论,复制到剪贴板,到笔记里粘贴。 */
   cite(a: Pick<Annot, 'page' | 'text' | 'comment'>): void {
     const link = `[[${baseOf(this.pdfPath)}#page=${a.page + 1}|${t('note.pageLink', { n: a.page + 1 })}]]`
