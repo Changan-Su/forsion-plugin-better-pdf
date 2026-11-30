@@ -136,8 +136,10 @@ export class ShapeActions {
     const selected = this.selected()
     if (!selected.length) return
     if (action === 'copy-annotation' || action === 'ask') {
+      const comment = this.editor?.getValue()
       const content = selected.length === 1 && this.r.shapeContent(selected[0].id)
       if (content) {
+        if (comment !== undefined) content.comment = comment
         if (action === 'copy-annotation') this.r.copyAnnotation(content)
         else this.r.askAnnotation(content)
       }
