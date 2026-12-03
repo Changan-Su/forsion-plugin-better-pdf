@@ -38,7 +38,7 @@ const M: Record<string, [string, string]> = {
   'tool.color': ['颜色', 'Colour'],
   'tool.customColor': ['自定义颜色', 'Custom colour'],
   'tool.width': ['粗细', 'Width'],
-  'tool.penMode': ['手写笔模式:笔用来写和画,手指只滚动页面', 'Pen mode: the pen writes and draws, fingers only scroll'],
+  'tool.penMode': ['手写笔模式：用笔批注，用手指移动和缩放页面', 'Pen mode: annotate with the pen and use fingers to pan and zoom'],
 
   'shape.rectangle': ['方框', 'Rectangle'],
   'shape.ellipse': ['圆', 'Ellipse'],

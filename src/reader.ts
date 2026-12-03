@@ -76,6 +76,10 @@ export const KIND_ICON: Record<AnnotType | 'ink', string> = {
   highlight: 'highlighter', underline: 'underline', strike: 'strikethrough', note: 'sticky-note', text: 'type', area: 'square-dashed', ink: 'pen-line',
 }
 const ZOOMS = ['page-width', 'page-fit', '0.5', '0.75', '1', '1.25', '1.5', '2', '3']
+const TOUCH_SLOP = 8
+const TOUCH_CONTROLS = 'button, input, select, label, textarea, [contenteditable], .pr-pop'
+type TouchPoint = { x: number; y: number; time: number }
+type Pinch = { page: HTMLElement; x: number; y: number; scale: number; distance: number }
 
 /** 这次事件是不是发生在浮层里。按派发时的路径判断:浮层自己的处理函数可能已经把被点的那颗按钮换掉了,
  *  换掉之后它没有祖先,closest('.pr-pop') 会答「不在」,于是点「+ 标签」被当成点了页面空白。 */
@@ -134,7 +138,7 @@ export function syncMarkColors(event: StorageEvent): void {
 /** 右栏的对话视图挂上之后登记在这里,「问 Tangu」经 quote 把引文递给它(owner 只用来认「是不是还是我登记的那一份」)。 */
 export const chat: { owner: HostChatMount | null; folder: string | null; quote: ((text: string) => void) | null } = { owner: null, folder: null, quote: null }
 
-/** 手写笔模式:笔一碰到页面就自动打开。开着的时候手指只滚动页面,不画、不放批注;笔和鼠标照常用当前的工具。 */
+/** 手写笔模式:笔一碰到页面就自动打开。开着的时候手指用于导航,笔和鼠标照常用当前的工具。 */
 let penMode = false
 /** 这一程见过手写笔(见过才在工具栏上放那颗开关)。 */
 let penSeen = false
@@ -217,15 +221,23 @@ export class Reader {
   private commentEdit: { id: string; before: string | undefined; after: string | undefined } | null = null
   /** 正按着的这一下(选择工具下的点选 / 框选、橡皮)。只认按下的那一个指针。 */
   private press: { id: number; x: number; y: number; lx: number; ly: number; onBoard: boolean; fromPicked: boolean; hit: string | null; shift: boolean; alt: boolean; erased: Set<string>; tail: boolean; inkGone: any[] } | null = null
-  /** 落在白板层上、被我们拿来滚页面的那根手指(far = 离落点最远到过多远:没怎么动就是一次轻点)。 */
   /** 抓手拖动中(抓手工具、按住空格、中键):按下时的位置和滚动位置。 */
   private pan: { id: number; x: number; y: number; sl: number; st: number; far: number } | null = null
   /** 空格按着:任何工具下临时当抓手,松开回原工具(白板的规矩)。 */
   private spaceHeld = false
   private panEnd = 0
-  private finger: { id: number; x: number; y: number; x0: number; y0: number; far: number; shape?: string } | null = null
-  /** 笔尖正按在页面上(这时落下来的多半是手掌,不拿它滚页面)。 */
-  private penDown = false
+  private readonly touches = new Map<number, TouchPoint>()
+  private touchStart: PointerEvent | null = null
+  private fingerStroke: number | null = null
+  private replayedDown: PointerEvent | null = null
+  private touchNavigated = false
+  private touchBlocked = false
+  private touchClickUntil = 0
+  private pinch: Pinch | null = null
+  private pinchFrame = 0
+  private panVelocity: TouchPoint | null = null
+  private flingFrame = 0
+  private penPointer: number | null = null
   /** 换到橡皮之前手上的工具(E 键、手指连点两下再回去用)。 */
   private beforeEraser: Tool = 'select'
   private lastTap = 0
@@ -475,18 +487,39 @@ export class Reader {
     on(this.root, 'keydown', (ev: KeyboardEvent) => this.onKeyFirst(ev), { capture: true })
     // 空格松开可能已经不在这个阅读器里(焦点挪走了),在 window 上收;窗口失焦也收,免得卡在抓手上。
     on(window, 'keyup', (ev: KeyboardEvent) => { if (ev.key === ' ') this.setSpace(false) }, { capture: true })
-    on(window, 'blur', () => this.setSpace(false))
+    on(window, 'blur', () => {
+      this.setSpace(false)
+      this.resetTouch()
+      this.penPointer = null
+      this.pan = null
+      delete this.root.dataset.panning
+      const press = this.press
+      if (press) this.endPress(new PointerEvent('pointercancel', { pointerId: press.id }))
+    })
     // 中键在 Windows / Linux 上默认是自动滚动、在链接上是新标签打开:我们拿它拖页面,两样都拦下。
     on(this.q('.pr-viewport'), 'mousedown', (ev: MouseEvent) => { if (ev.button === 1) ev.preventDefault() }, { capture: true })
     on(this.q('.pr-viewport'), 'auxclick', (ev: MouseEvent) => { if (ev.button === 1) ev.preventDefault() }, { capture: true })
     // 拖页面是从 PDF 里的链接上开始的:松手那一下浏览器照样补一个 click,pdf.js 会跟着跳走。拖过了就吞掉它。
-    on(this.q('.pr-viewport'), 'click', (ev: MouseEvent) => { if (performance.now() - this.panEnd < 400) { ev.preventDefault(); ev.stopPropagation() } }, { capture: true })
+    on(this.q('.pr-viewport'), 'click', (ev: PointerEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }) => {
+      const touchClick = ev.pointerType === 'touch' || ev.sourceCapabilities?.firesTouchEvents
+      if (performance.now() - this.panEnd < 400 || (touchClick && performance.now() < this.touchClickUntil && this.isTouchSurface(ev.target))) {
+        ev.preventDefault(); ev.stopPropagation()
+      }
+    }, { capture: true })
     // 白板层盖在页面上面,指针落在它身上时容器听不到:这几个在外层的捕获阶段听。
     const vp = this.q('.pr-viewport')
     on(vp, 'pointerdown', (ev: PointerEvent) => this.onPressDown(ev), { capture: true })
+    on(window, 'pointermove', (ev: PointerEvent) => this.moveTouch(ev), { capture: true })
     on(vp, 'pointermove', (ev: PointerEvent) => this.onPressMove(ev), { capture: true })
     on(window, 'pointerup', (ev: PointerEvent) => this.onPressUp(ev), { capture: true })
     on(window, 'pointercancel', (ev: PointerEvent) => this.onPressUp(ev), { capture: true })
+    on(vp, 'lostpointercapture', (ev: PointerEvent) => {
+      if (!vp.hasPointerCapture(ev.pointerId)) this.onPressUp(ev)
+    }, { capture: true })
+    // Safari can emit its own pinch events, even on a surface with touch-action: none.
+    for (const name of ['gesturestart', 'gesturechange']) {
+      on(vp, name, (ev: Event) => { if (this.isTouchSurface(ev.target)) ev.preventDefault() }, { passive: false })
+    }
     on(document, 'selectionchange', () => this.onSelChange())
     on(this.root, 'click', (ev: MouseEvent) => this.onAct(ev))
     const clearHold = (): void => { if (this.toolHold) clearTimeout(this.toolHold); this.toolHold = null }
@@ -511,7 +544,8 @@ export class Reader {
       this.sized = container.clientHeight > 0
       // 窄处(对话旁那一格、分栏)工具岛挪到底下停靠,翻页挪到顶上居中,缩放收起(⌘ + 滚轮照样能缩)。
       if (container.clientWidth > 0) {
-        if (container.clientWidth < 660) this.root.dataset.w = 'dock'; else delete this.root.dataset.w
+        const dockBelow = matchMedia('(pointer: coarse)').matches ? 860 : 660
+        if (container.clientWidth < dockBelow) this.root.dataset.w = 'dock'; else delete this.root.dataset.w
         const xs = container.clientWidth < XS_BELOW
         if (xs !== ('xs' in this.root.dataset)) { if (xs) this.root.dataset.xs = ''; else delete this.root.dataset.xs; this.renderToolbar() }
         // 上次开着目录卡:分栏够宽才照旧打开(窄处一开就挡住半页),不播入场
@@ -533,6 +567,7 @@ export class Reader {
   }
 
   onWheel(ev: WheelEvent, fromBoard = false): void {
+    this.stopFling()
     if (!ev.ctrlKey && !ev.metaKey) {
       if (!ev.shiftKey && !fromBoard) return
       ev.preventDefault()
@@ -622,7 +657,7 @@ export class Reader {
     // 提示上带快捷键(工具、形状才有);读屏念名字,键另写在 aria-keyshortcuts 上。
     const btn = (act: string, ic: string, title: string, on = false, v = ''): string => {
       const key = act === 'tool' || act === 'shape' ? TOOL_KEY[v] : ''
-      return `<button class="pr-btn pr-tool${on ? ' on' : ''}" data-act="${act}" data-v="${v}" title="${esc(title)}${key ? ` (${key})` : ''}${act === 'tool' && isDiscrete(v as Tool) ? ` · ${esc(t('tool.discreteHint'))}` : ''}" aria-label="${esc(title)}"${key ? ` aria-keyshortcuts="${key}"` : ''}${on ? ' aria-pressed="true"' : ''}>${icon(ic)}</button>`
+      return `<button class="pr-btn pr-tool${on ? ' on' : ''}" data-act="${act}" data-v="${v}" title="${esc(title)}${key ? ` (${key})` : ''}${act === 'tool' && isDiscrete(v as Tool) ? ` · ${esc(t('tool.discreteHint'))}` : ''}" aria-label="${esc(title)}"${key ? ` aria-keyshortcuts="${key}"` : ''}${on || act === 'penmode' ? ` aria-pressed="${on}"` : ''}>${icon(ic)}</button>`
     }
     const sep = '<span class="pr-sep"></span>'
     // 工具岛:抓手 | 选择 | 划线、便签、文字 | 形状、手写、橡皮,一组一道隔线;按钮角上印着它的字母键。
@@ -648,7 +683,7 @@ export class Reader {
       `<span class="pr-group pr-isle pr-sidecap">${btn('side', 'panel-left', t(this.sideOpen() ? 'tool.sideClose' : 'tool.side'), this.sideOpen())}</span>` +
       `<span class="pr-group pr-isle pr-tools"><span class="pr-ind"></span>${tools}${mode}</span>` +
       `<span class="pr-group pr-isle pr-right">${btn('find', 'search', t('tool.find'), !this.q('.pr-findbar').hidden)}` +
-      `${penSeen ? btn('penmode', 'pen', t('tool.penMode'), penMode) : ''}${hasRight(this.root) ? btn('panel', 'panel-right', t('tool.panel')) : ''}${btn('more', 'ellipsis', t('tool.more'))}</span>` +
+      `${this.ink && (penSeen || navigator.maxTouchPoints > 0) ? btn('penmode', 'pen', t('tool.penMode'), penMode) : ''}${hasRight(this.root) ? btn('panel', 'panel-right', t('tool.panel')) : ''}${btn('more', 'ellipsis', t('tool.more'))}</span>` +
       (mid ? `<span class="pr-group pr-isle pr-palette">${mid}</span>` : '')
     if (mid && !hadPalette) this.q('.pr-palette')?.setAttribute('data-motion', 'enter')
     this.slideInd()
@@ -862,12 +897,14 @@ export class Reader {
     const target = ev.target as HTMLElement
     if (inPop(ev)) return
     if (document.activeElement !== this.container && !target.closest('[contenteditable], input, textarea')) this.container.focus({ preventScroll: true })
-    if (ev.button !== 0 || !this.doc || target.closest('[data-a]')) return
+    if (ev.button === 0 && ev.pointerType !== 'touch' && this.placeTextNote(target, ev.clientX, ev.clientY)) ev.preventDefault()
+  }
+
+  private placeTextNote(target: Element, x: number, y: number): boolean {
     const tool = this.tool
-    if ((tool !== 'note' && tool !== 'text') || (penMode && ev.pointerType === 'touch')) return
-    const at = pageAt(this.viewer, ev.clientX, ev.clientY)
-    if (!at) return
-    ev.preventDefault()
+    if ((tool !== 'note' && tool !== 'text') || !this.doc || target.closest('[data-a]')) return false
+    const at = pageAt(this.viewer, x, y)
+    if (!at) return false
     const a = this.doc.add({ type: tool, page: at.page, color: this.color, rect: [at.x, at.y, at.x, at.y], ...(tool === 'text' ? { text: '' } : {}) })
     if (tool === 'text') this.draftText = a.id
     else this.recordStep({ board: false, created: [a] })
@@ -876,11 +913,226 @@ export class Reader {
     this.select(a.id)
     if (tool === 'text') this.layerOf(at.page)?.querySelector<HTMLElement>(`.pr-text[data-a="${a.id}"]`)?.focus()
     else this.openCard(a.id, true)
+    return true
+  }
+
+  private isTouchSurface(target: EventTarget | null): target is Element {
+    return target instanceof Element && !target.closest(TOUCH_CONTROLS)
+      && (this.container.contains(target) || !!this.ink?.owns(target))
+  }
+
+  private startTouch(ev: PointerEvent): void {
+    if (!this.pdf || !this.isTouchSurface(ev.target)) return
+    this.stopFling()
+    const point = { x: ev.clientX, y: ev.clientY, time: ev.timeStamp }
+    const onBoard = !!this.ink?.owns(ev.target)
+    this.touches.set(ev.pointerId, point)
+    ev.stopPropagation()
+    if (this.touches.size === 1) {
+      this.touchClickUntil = 0
+      this.touchStart = ev
+      this.touchBlocked = this.penPointer !== null || !!this.press
+    }
+    if (onBoard || penMode || this.touches.size > 1 || this.touchBlocked) ev.preventDefault()
+    if (this.touchNavigated && !this.touchBlocked) this.captureTouch(ev.pointerId)
+    if (this.touches.size !== 2 || this.touchBlocked || this.fingerStroke !== null) return
+    this.touchNavigated = true
+    this.panVelocity = null
+    for (const id of this.touches.keys()) this.captureTouch(id)
+    this.lastTap = 0
+    this.closePop(); this.hideBar()
+    const selection = window.getSelection()
+    if (this.container.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges()
+    this.startPinch()
+  }
+
+  private captureTouch(id: number): void {
+    // Capture on a stable element. pdf.js may replace the original text layer during a gesture.
+    if (!this.touchStart?.isTrusted) return
+    try { this.q('.pr-viewport').setPointerCapture(id) } catch { /* The contact ended before capture. */ }
+  }
+
+  private startPinch(): void {
+    const [a, b] = this.touches.values()
+    const distance = Math.hypot(a.x - b.x, a.y - b.y)
+    if (distance < 1) return
+    const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2
+    const page = document.elementsFromPoint(x, y)
+      .find(e => e.classList.contains('page') && this.container.contains(e)) as HTMLElement | undefined
+    const anchor = page ?? this.viewer.getPageView(this.page - 1)?.div
+    const rect = anchor?.getBoundingClientRect()
+    if (!rect?.width || !rect.height) return
+    // A page-relative anchor includes the movement of centered pages, even when they start narrower than the viewport.
+    this.pinch = { page: anchor, x: (x - rect.left) / rect.width, y: (y - rect.top) / rect.height, scale: this.viewer.currentScale, distance }
+  }
+
+  private applyPinch(): void {
+    this.pinchFrame = 0
+    const pinch = this.pinch
+    if (!pinch || !this.container.offsetWidth) return
+    const [a, b] = this.touches.values()
+    const distance = Math.hypot(a.x - b.x, a.y - b.y)
+    const scale = Math.max(0.1, Math.min(25, Math.round(pinch.scale * distance / pinch.distance * 100) / 100))
+    if (scale !== this.viewer.currentScale) {
+      this.viewer.updateScale({ scaleFactor: scale / this.viewer.currentScale, drawingDelay: 120 })
+    }
+    const c = this.container, frame = pinch.page.getBoundingClientRect()
+    const zoom = c.getBoundingClientRect().width / c.offsetWidth
+    c.scrollBy((frame.left + pinch.x * frame.width - (a.x + b.x) / 2) / zoom,
+      (frame.top + pinch.y * frame.height - (a.y + b.y) / 2) / zoom)
+  }
+
+  private finishPinch(): void {
+    if (this.pinchFrame) {
+      cancelAnimationFrame(this.pinchFrame)
+      this.applyPinch()
+    }
+    this.pinch = null
+  }
+
+  private wantsFingerStroke(): boolean {
+    return !penMode && !this.touchNavigated && BOARD_TOOLS.includes(this.tool) && !!this.ink?.owns(this.touchStart?.target ?? null)
+  }
+
+  private startFingerStroke(start: PointerEvent): void {
+    // Wait for intent before giving the board a down event. A second contact can then claim the gesture without creating a dot.
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true, cancelable: true, composed: true, pointerType: 'touch', isPrimary: start.isPrimary,
+      pointerId: start.pointerId, clientX: start.clientX, clientY: start.clientY, button: 0, buttons: 1,
+      pressure: start.pressure, width: start.width, height: start.height,
+    })
+    this.fingerStroke = start.pointerId
+    this.replayedDown = down
+    start.target?.dispatchEvent(down)
+    this.replayedDown = null
+  }
+
+  private moveTouch(ev: PointerEvent): void {
+    const previous = this.touches.get(ev.pointerId)
+    if (ev.pointerType !== 'touch' || !previous || this.fingerStroke === ev.pointerId) return
+    const point = { x: ev.clientX, y: ev.clientY, time: ev.timeStamp }
+    this.touches.set(ev.pointerId, point)
+    if (!this.touchBlocked && this.fingerStroke === null) {
+      if (this.touches.size >= 2) {
+        if (!this.pinch) this.startPinch()
+        if (this.pinch && !this.pinchFrame) this.pinchFrame = requestAnimationFrame(() => this.applyPinch())
+      } else if (this.touchNavigated || (this.touchStart && Math.hypot(point.x - this.touchStart.clientX, point.y - this.touchStart.clientY) >= TOUCH_SLOP)) {
+        if (this.touchStart && this.wantsFingerStroke()) { this.startFingerStroke(this.touchStart); return }
+        if (!this.touchNavigated) this.captureTouch(ev.pointerId)
+        this.touchNavigated = true
+        const c = this.container, zoom = c.getBoundingClientRect().width / c.offsetWidth || 1
+        const dx = (previous.x - point.x) / zoom, dy = (previous.y - point.y) / zoom
+        c.scrollBy(dx, dy)
+        const dt = Math.max(8, point.time - previous.time)
+        this.panVelocity = { x: dx / dt, y: dy / dt, time: point.time }
+      }
+    }
+    ev.stopPropagation()
+  }
+
+  private endTouch(ev: PointerEvent): boolean {
+    if (ev.pointerType !== 'touch' || !this.touches.has(ev.pointerId)) return false
+    const up = ev.type === 'pointerup'
+    const single = this.touches.size === 1
+    const start = this.touchStart
+    const tap = single && up && start?.pointerId === ev.pointerId && !this.touchNavigated && !this.touchBlocked
+      && Math.hypot(ev.clientX - start.clientX, ev.clientY - start.clientY) < TOUCH_SLOP
+    if (tap && start && this.wantsFingerStroke() && this.fingerStroke === null) {
+      this.startFingerStroke(start)
+      this.ink?.finishPointer(ev)
+    }
+    const stroke = this.fingerStroke === ev.pointerId
+    if (stroke) {
+      this.fingerStroke = null
+      this.touchBlocked = true
+    }
+    if (this.pinch && [...this.touches.keys()].slice(0, 2).includes(ev.pointerId)) this.finishPinch()
+    this.touches.delete(ev.pointerId)
+    if (!this.pinch && this.touches.size >= 2 && this.touchNavigated && !this.touchBlocked) this.startPinch()
+    if (this.touchNavigated || this.touchBlocked || !up) this.touchClickUntil = performance.now() + 400
+    if (single) {
+      const velocity = this.panVelocity
+      this.resetTouch()
+      if (up && velocity && ev.timeStamp - velocity.time < 70 && !reduced()) this.fling(velocity)
+    }
+    if (stroke) return false
+    if (tap && start) this.tapTouch(start)
+    // The whiteboard also listens on window. Releases for contacts it never received must stay here.
+    ev.stopImmediatePropagation()
+    return true
+  }
+
+  private tapTouch(start: PointerEvent): void {
+    const { clientX: x, clientY: y } = start
+    const onBoard = !!this.ink?.owns(start.target)
+    if (penMode && onBoard && BOARD_TOOLS.includes(this.tool)) {
+      if (this.lastTap && start.timeStamp - this.lastTap < 300) { this.lastTap = 0; this.toggleEraser(); return }
+      this.lastTap = start.timeStamp
+    }
+    if (this.tool === 'select') {
+      const shape = this.ink?.shapeAt(x, y)
+      if (shape) { this.touchClickUntil = performance.now() + 400; this.revealShape(shape, false); return }
+      this.ink?.unpick()
+    }
+    if (onBoard) {
+      this.touchClickUntil = performance.now() + 400
+      const under = document.elementsFromPoint(x, y).find(e => !this.ink?.owns(e))
+      if (under && this.container.contains(under)) under.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }))
+    } else if (start.target instanceof Element) {
+      if (!penMode && this.placeTextNote(start.target, x, y)) this.touchClickUntil = performance.now() + 400
+      if (!penMode || this.tool === 'select') setTimeout(() => this.onSelection(), 0)
+    }
+  }
+
+  private resetTouch(): void {
+    this.stopFling()
+    if (this.pinchFrame) cancelAnimationFrame(this.pinchFrame)
+    this.pinchFrame = 0
+    this.pinch = null
+    this.touches.clear()
+    this.touchStart = null
+    this.fingerStroke = null
+    this.panVelocity = null
+    this.touchNavigated = this.touchBlocked = false
+  }
+
+  private stopFling(): void {
+    if (this.flingFrame) cancelAnimationFrame(this.flingFrame)
+    this.flingFrame = 0
+  }
+
+  private fling(velocity: TouchPoint): void {
+    const c = this.container
+    let x = Math.max(-2.5, Math.min(2.5, velocity.x)), y = Math.max(-2.5, Math.min(2.5, velocity.y))
+    let last = performance.now()
+    const frame = (now: number): void => {
+      this.flingFrame = 0
+      const dt = Math.min(now - last, 32)
+      last = now
+      const left = c.scrollLeft, top = c.scrollTop
+      c.scrollBy(x * dt, y * dt)
+      const friction = Math.exp(-dt / 130)
+      x = Math.abs(c.scrollLeft - left) > 0 ? x * friction : 0
+      y = Math.abs(c.scrollTop - top) > 0 ? y * friction : 0
+      if (Math.hypot(x, y) > 0.08) this.flingFrame = requestAnimationFrame(frame)
+    }
+    this.flingFrame = requestAnimationFrame(frame)
   }
 
   // ── 一次按下到抬起:手写笔模式、橡皮擦批注、点选 / 框选、记撤销 ─────────────────────────
   private onPressDown(ev: PointerEvent): void {
     if ((ev.target as HTMLElement).closest?.('.pr-toolbar, .pr-findbar, .pr-bottombar, .pr-shape-ui, .pr-shape-pin, .pr-mark-colors')) return // 浮在页面上的几块不是页面
+    if (ev.pointerType === 'touch' && ev !== this.replayedDown) { this.startTouch(ev); return }
+    this.stopFling()
+    if (ev.pointerType === 'pen' && this.isTouchSurface(ev.target)) {
+      if (this.penPointer !== null && this.penPointer !== ev.pointerId) { ev.preventDefault(); ev.stopPropagation(); return }
+      this.penPointer = ev.pointerId
+      if (this.touches.size) { this.finishPinch(); this.touchBlocked = true; this.panVelocity = null }
+      this.ink?.wake() // A pen without hover must also get the final viewport before its first sample.
+      penSeen = true
+      if (!penMode) setPenMode(true)
+      if (ev.isTrusted) ev.target.setPointerCapture(ev.pointerId)
+    }
     // 抓手:中键随时都是;抓手工具和按住空格时左键也是。按钮、浮层、输入框照常点。
     // 在视口的捕获阶段拦下,页面(选字、便签)和白板层(画)都收不到这一下。
     const grab = ev.button === 1 || (ev.button === 0 && (this.tool === 'hand' || this.spaceHeld))
@@ -891,23 +1143,11 @@ export class Reader {
       this.closePop(); this.hideBar()
       return
     }
-    if (ev.pointerType === 'pen') { this.penDown = true; penSeen = true; if (!penMode) setPenMode(true); else if (!this.q('[data-act="penmode"]')) this.renderToolbar() }
     const onBoard = !!this.ink?.owns(ev.target)
     // The host temporarily leaves selection while clearing the underlying marquee.
     // Keep that transient tool from turning a quick second click into a pen stroke.
     if (onBoard && this.ink?.clearingSelection && ev.pointerType !== 'touch') {
       ev.preventDefault(); ev.stopPropagation(); return
-    }
-    // 手指落在白板层上,而这一下不该是「画」:手写笔模式开着(手指从不画),或者是选择工具
-    // (手指没有悬停,白板层收不收指针还停在上一次鼠标的位置上,不能让一次本该点链接的轻点落到引擎手里)。
-    // 不交给引擎,我们拿它滚页面;没怎么动就抬起的,当成点在页面上(见 onPressUp)。落在页面上的手指浏览器自己会滚。
-    // ponytail: 没有惯性,也没有双指缩放;要有得自己算速度 / 两指间距。
-    if (ev.pointerType === 'touch' && (penMode || this.tool === 'select')) {
-      const shape = this.tool === 'select' ? this.ink?.shapeAt(ev.clientX, ev.clientY) : undefined
-      if (!onBoard && !shape) { this.ink?.unpick(); return }
-      ev.stopPropagation(); ev.preventDefault()
-      this.finger ??= { id: ev.pointerId, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, far: 0, shape }
-      return
     }
     // 笔尾的橡皮(指针事件里是 5 号键):按着的这一下当橡皮用,手上的工具不换 —— 白板的规矩。
     // 白板层的工具由我们定死,引擎因此不接这颗键(它会拿当前的笔照画)。所以这一下不给引擎看,批注和画上去的东西都由我们自己擦。
@@ -938,16 +1178,6 @@ export class Reader {
       g.far = Math.max(g.far, Math.hypot(ev.clientX - g.x, ev.clientY - g.y))
       return
     }
-    const f = this.finger
-    if (f && ev.pointerType === 'touch') {
-      ev.stopPropagation()
-      if (ev.pointerId !== f.id) return
-      const c = this.container, z = c.offsetWidth ? c.getBoundingClientRect().width / c.offsetWidth : 1
-      if (!this.penDown) { c.scrollBy((f.x - ev.clientX) / z, (f.y - ev.clientY) / z); this.ink?.syncViewport() } // 白板层同一拍跟上,不等 scroll 事件
-      f.x = ev.clientX; f.y = ev.clientY
-      f.far = Math.max(f.far, Math.hypot(f.x - f.x0, f.y - f.y0))
-      return
-    }
     const p = this.press
     if (p?.tail && ev.pointerId === p.id) { ev.stopPropagation(); if (ev.buttons) this.eraseAlong(ev.clientX, ev.clientY) }
     else if (p) { if (p.onBoard && this.tool === 'eraser' && ev.pointerId === p.id && ev.buttons) this.eraseAlong(ev.clientX, ev.clientY) }
@@ -955,6 +1185,8 @@ export class Reader {
   }
 
   private onPressUp(ev: PointerEvent): void {
+    if (this.endTouch(ev)) return
+    if (this.penPointer === ev.pointerId) this.penPointer = null
     const g = this.pan
     if (g && ev.pointerId === g.id) {
       ev.stopPropagation()
@@ -963,32 +1195,16 @@ export class Reader {
       if (g.far > 4) this.justMade = this.panEnd = performance.now() // 拖完松手跟着的那一下 click 不算点批注、也不算点链接
       return
     }
-    if (ev.pointerType === 'pen') this.penDown = false
-    const f = this.finger
-    if (f && ev.pointerType === 'touch') {
-      ev.stopPropagation()
-      if (ev.pointerId !== f.id) return
-      this.finger = null
-      // 手写笔模式下手指连点两下:橡皮和刚才的工具来回换(白板的规矩;选字、划线这些时候不换)。
-      if (penMode && ev.type === 'pointerup' && f.far < 8 && BOARD_TOOLS.includes(this.tool)) {
-        if (ev.timeStamp - this.lastTap < 300) { this.lastTap = 0; this.toggleEraser(); return }
-        this.lastTap = ev.timeStamp
-      }
-      if (this.tool === 'select' && ev.type === 'pointerup' && f.far < 8) {
-        if (f.shape) { this.revealShape(f.shape, false); return }
-        this.ink?.unpick()
-      }
-      // 没怎么动:是一次轻点。点的是页面上的东西(链接、批注)就替它点下去。
-      const under = ev.type === 'pointerup' && f.far < 8 ? document.elementsFromPoint(f.x0, f.y0).find((e) => !this.ink!.owns(e)) : null
-      if (under && this.container.contains(under)) under.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: f.x0, clientY: f.y0 }))
-      return
-    }
+    this.endPress(ev)
+  }
+
+  private endPress(ev: PointerEvent): void {
     const p = this.press
     if (!p || ev.pointerId !== p.id || this.dead) return
     this.press = null
     this.shapeActions.setGesture(false)
     if (p.tail) ev.stopPropagation()
-    const cancelled = ev.type === 'pointercancel'
+    const cancelled = ev.type !== 'pointerup'
     if (cancelled) this.repaint() // 系统收走了这一下:不算数,变淡的批注恢复原样(笔尾已经擦掉的笔迹照样记账,好撤销)
     if (cancelled && !p.tail) return
     const moved = Math.hypot(ev.clientX - p.x, ev.clientY - p.y) > 4, tool = this.tool
@@ -1997,6 +2213,7 @@ export class Reader {
   dispose(): Promise<void> {
     if (this.dead) return Promise.resolve()
     this.dead = true
+    this.resetTouch()
     cancelAnimationFrame(this.selectionFrame)
     this.finishBoardKeyStep()
     this.extension?.close()
