@@ -11,6 +11,30 @@ const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright')
 function host(pdf) {
   const files = new Map([['Fixture.pdf', new Uint8Array(pdf)]])
   const trace = []
+  const drawerDrags = []
+  // Forsion's single-column shell arms drawers from bubbling Touch Events, independently of Pointer Events.
+  const shell = document.querySelector('#shell')
+  let drawerStart
+  shell.addEventListener('touchstart', ev => {
+    const touch = ev.touches[0]
+    drawerStart = null
+    if (!touch || ev.touches.length !== 1) return
+    const atEdge = touch.clientX < 24 || touch.clientX > window.innerWidth - 24
+    for (let el = ev.target; !atEdge && el !== shell; el = el.parentElement) {
+      if (getComputedStyle(el).overflowX === 'auto' && el.scrollWidth > el.clientWidth + 1) return
+    }
+    drawerStart = [touch.clientX, touch.clientY]
+  })
+  shell.addEventListener('touchmove', ev => {
+    if (!drawerStart || !ev.touches.length) return
+    const dx = ev.touches[0].clientX - drawerStart[0]
+    const dy = ev.touches[0].clientY - drawerStart[1]
+    if (Math.abs(dx) < 12) return
+    if (Math.abs(dx) > Math.abs(dy)) drawerDrags.push(dx > 0 ? 'left' : 'right')
+    drawerStart = null
+  })
+  shell.addEventListener('touchend', () => { drawerStart = null })
+  shell.addEventListener('touchcancel', () => { drawerStart = null })
   let mount
   const ctx = {
     app: {
@@ -74,6 +98,7 @@ function host(pdf) {
   let close = open()
   window.fixture = {
     trace,
+    drawerDrags,
     saved: () => [...files].filter(([name]) => name.endsWith('.annot.json')).map(([, bytes]) => JSON.parse(new TextDecoder().decode(bytes)))[0],
     async reopen() { await close(); close = open() },
     async dispose() { await close(); cleanup() },
@@ -96,15 +121,26 @@ async function run(browser, url, pdf) {
     const client = await page.context().newCDPSession(page)
     const point = (x, y, id) => ({ x, y, id })
     const touch = (type, ...touchPoints) => client.send('Input.dispatchTouchEvent', { type, touchPoints })
+    const swipe = async (fromX, toX, y) => {
+      await touch('touchStart', point(fromX, y, 0))
+      await touch('touchMove', point(toX, y, 0))
+      await touch('touchEnd')
+    }
     const rect = () => first.boundingBox()
     const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const downs = () => page.evaluate(() => fixture.trace.filter(x => x.kind === 'down'))
+    const drawerDrags = () => page.evaluate(() => fixture.drawerDrags)
     const saved = () => page.evaluate(() => fixture.saved())
     const pen = (type, x, y, force = 0, button = 'none', buttons = 0) =>
       client.send('Input.dispatchMouseEvent', { type, x, y, button, buttons, force, pointerType: 'pen' })
 
     await ready()
     assert.equal(await penMode.getAttribute('aria-pressed'), 'false')
+    await swipe(180, 420, 5)
+    assert.deepEqual(await drawerDrags(), ['left'], 'the shell still receives a swipe that starts outside the PDF')
+    await swipe(180, 420, 520)
+    await swipe(420, 180, 520)
+    assert.deepEqual(await drawerDrags(), ['left'], 'left and right swipes inside a fitted PDF never arm a shell drawer')
     const before = await rect()
     await touch('touchStart', point(180, 300, 0))
     await touch('touchStart', point(180, 300, 0), point(420, 300, 1))
@@ -118,6 +154,10 @@ async function run(browser, url, pdf) {
     await touch('touchMove', point(500, 255, 1))
     await touch('touchEnd')
     assert.ok((await rect()).y < zoomed.y - 55, 'one-finger pan continues after a pinch')
+    const beforePan = await viewer.evaluate(el => el.scrollLeft)
+    await swipe(630, 505, 525)
+    assert.ok(await viewer.evaluate(el => el.scrollLeft) > beforePan + 100, 'a drag near the right edge still pans the zoomed PDF')
+    assert.deepEqual(await drawerDrags(), ['left'], 'a zoomed PDF drag stays local even near the shell edge')
 
     await tool('note')
     await touch('touchStart', point(200, 300, 0), point(400, 300, 1))
@@ -134,10 +174,9 @@ async function run(browser, url, pdf) {
     await touch('touchMove', point(130, 310, 0), point(460, 310, 1))
     await touch('touchCancel')
     assert.equal((await downs()).length, 0, 'a canceled pinch never reaches the board as a stroke')
-    await touch('touchStart', point(300, 380, 0))
-    await touch('touchMove', point(325, 400, 0))
-    await touch('touchEnd')
+    await swipe(300, 390, 380)
     assert.equal((await downs()).at(-1).type, 'touch', 'finger drawing still works with pen mode off')
+    assert.deepEqual(await drawerDrags(), ['left'], 'a horizontal stroke does not arm a drawer')
     await page.waitForFunction(() => Object.values(fixture.saved()?.ink ?? {}).flat().length === 1)
 
     const inkCount = (await downs()).length
@@ -159,12 +198,14 @@ async function run(browser, url, pdf) {
     await touch('touchStart', point(220, 450, 0))
     await touch('touchMove', point(220, 350, 0))
     await touch('touchEnd')
+    await swipe(12, 145, 460)
     await pen('mouseMoved', 330, 410, 0.8, 'none', 1)
     await pen('mouseReleased', 330, 410, 0, 'left')
     await page.waitForFunction(() => Object.values(fixture.saved()?.ink ?? {}).flat().length === 2)
     assert.equal((await downs()).length, inkCount + 1, 'first pen stroke reaches the board, with no palm stroke')
     assert.equal((await downs()).at(-1).type, 'pen')
     assert.equal(await viewer.evaluate(el => el.scrollTop), penScroll, 'touch cannot pan while the pen is down')
+    assert.deepEqual(await drawerDrags(), ['left'], 'a palm swipe while the pen is down does not arm a drawer')
     const last = Object.values((await saved()).ink).flat().at(-1)
     assert.ok(last.pressures[1] > 0.79, 'pressure reaches the board')
     assert.ok(Math.abs(last.x / 612 - (290 - penRect.x) / penRect.width) < 0.01, 'stored ink stays aligned to the PDF after zoom')
@@ -208,7 +249,7 @@ async function main() {
       res.end(`window.bundle = ${JSON.stringify(bundle)}`)
     } else {
       res.setHeader('Content-Type', 'text/html')
-      res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="host" style="position:fixed;inset:0"></div><script src="/plugin.js"></script>')
+      res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="shell"><div id="host" style="position:fixed;inset:0"></div><div style="position:fixed;inset:0 0 auto;height:12px;z-index:100"></div></div><script src="/plugin.js"></script>')
     }
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))

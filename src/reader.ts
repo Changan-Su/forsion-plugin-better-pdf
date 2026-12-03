@@ -508,6 +508,11 @@ export class Reader {
     }, { capture: true })
     // 白板层盖在页面上面,指针落在它身上时容器听不到:这几个在外层的捕获阶段听。
     const vp = this.q('.pr-viewport')
+    // Forsion's drawers track bubbling touchstart independently of Pointer Events.
+    // Keep PDF and ink contacts local while allowing controls to use their normal defaults.
+    on(vp, 'touchstart', (ev: TouchEvent) => {
+      if (ev.target instanceof Node && (container.contains(ev.target) || this.ink?.owns(ev.target))) ev.stopPropagation()
+    }, { passive: true })
     on(vp, 'pointerdown', (ev: PointerEvent) => this.onPressDown(ev), { capture: true })
     on(window, 'pointermove', (ev: PointerEvent) => this.moveTouch(ev), { capture: true })
     on(vp, 'pointermove', (ev: PointerEvent) => this.onPressMove(ev), { capture: true })
