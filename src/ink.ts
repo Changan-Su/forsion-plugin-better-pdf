@@ -79,18 +79,21 @@ export class InkLayer {
    *  抬起 / 取消 / 窗口失焦 / 换工具都会清掉,不会卡住。 */
   private readonly downs = new Set<number>()
   private readonly onDown = (ev: PointerEvent): void => {
-    // 缩放刚停、白板层还透明着:引擎手里的视口是缩放前的,这一下交给它会画歪。先推视口露出来,这一下不给它(抬笔再落就是对的)。
-    // 带悬停的笔在落下之前就把它叫醒了(reader 的 onPressMove),走不到这里。
-    if (this.wake()) { ev.preventDefault(); ev.stopImmediatePropagation(); return }
+    if (!this.wake()) this.syncViewport() // A scroll event may still be pending after a pinch.
     if (this.role === 'draw') this.downs.add(ev.pointerId)
     if (!this.shaping || this.role !== 'draw' || !this.handle || ev.button !== 0) return
     const ids = (this.shape === 'line' || this.shape === 'arrow') && this.shapeGesture ? this.shapeGesture.ids : new Set(this.handle.getScene().elements.map(e => e.id))
     this.shapeGesture = { pointer: ev.pointerId, ids, ended: false, x: ev.clientX, y: ev.clientY }
   }
-  private readonly onCancel = (ev: PointerEvent): void => { this.shapeGesture = null; this.downs.delete(ev.pointerId); this.schedule() }
+  private readonly onCancel = (ev: PointerEvent): void => {
+    if (!this.downs.delete(ev.pointerId)) return
+    if (this.shapeGesture?.pointer === ev.pointerId) this.shapeGesture = null
+    this.schedule()
+  }
   private readonly onBlur = (): void => { this.downs.clear(); this.schedule() }
-  private readonly onUp = (ev: PointerEvent): void => {
+  readonly finishPointer = (ev: PointerEvent): void => {
     const was = this.downs.delete(ev.pointerId)
+    if (ev.pointerType === 'touch' && !was) return
     if (!this.owns(ev.target) && this.shapeGesture?.pointer !== ev.pointerId) { if (was) this.schedule(); return }
     if (this.shapeGesture?.pointer === ev.pointerId) {
       const linear = this.shape === 'line' || this.shape === 'arrow'
@@ -118,9 +121,10 @@ export class InkLayer {
 
   constructor(private readonly r: Reader) {
     this.board.addEventListener('pointerdown', this.onDown, true)
+    this.board.addEventListener('lostpointercapture', this.onCancel, true)
     this.board.addEventListener('dblclick', this.onFinalize, true)
     this.board.addEventListener('keydown', this.onFinalize, true)
-    window.addEventListener('pointerup', this.onUp, true)
+    window.addEventListener('pointerup', this.finishPointer, true)
     window.addEventListener('pointercancel', this.onCancel, true)
     window.addEventListener('blur', this.onBlur)
   }
@@ -632,9 +636,10 @@ export class InkLayer {
     this.handle?.dispose()
     this.handle = null
     this.board.removeEventListener('pointerdown', this.onDown, true)
+    this.board.removeEventListener('lostpointercapture', this.onCancel, true)
     this.board.removeEventListener('dblclick', this.onFinalize, true)
     this.board.removeEventListener('keydown', this.onFinalize, true)
-    window.removeEventListener('pointerup', this.onUp, true)
+    window.removeEventListener('pointerup', this.finishPointer, true)
     window.removeEventListener('pointercancel', this.onCancel, true)
     window.removeEventListener('blur', this.onBlur)
     this.shapeGesture = null

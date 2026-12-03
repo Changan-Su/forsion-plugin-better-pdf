@@ -123,6 +123,8 @@
 .pr-viewport { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 /* pdf.js 要求滚动容器绝对定位。isolation:它的注释层里有很大的内联 z-index,不隔开会盖住底栏。 */
 .pr-container { position: absolute; inset: 0; overflow: auto; background: var(--overlay-light, var(--bg)); isolation: isolate; outline: none; overflow-anchor: none; }
+/* The reader handles PDF pan and pinch. Toolbars and popovers keep their own touch behavior. */
+.pr-container, .pr-board { touch-action: none; }
 /* 页与页之间的留白跟着缩放走、页面在一条中轴上对齐:手写层把整份文档当一张连续的画布,页的位置必须是缩放的线性函数。 */
 .pr-root .pdfViewer {
   --page-margin: 0 0 calc(var(--scale-factor) * 9px); --page-border: none;
@@ -333,6 +335,14 @@
 .pr-root:is(:not([data-tool="select"]), [data-grab]) .pr-shape-pin { pointer-events: none; }
 .pr-shape-pin:hover, .pr-shape-pin:focus-visible { color: var(--text); }
 @media (pointer: coarse) {
+  .pr-toolbar { height: 50px; }
+  .pr-isle > .pr-tool, .pr-palette .pr-tool, .pr-palette :is(.pr-dot, .pr-width, .pr-color-trigger) {
+    min-width: 44px; min-height: 44px;
+  }
+  .pr-ind { height: 44px; }
+  .pr-root[data-w="dock"] .pr-palette { bottom: 58px; }
+  .pr-findbar, .pr-root .pr-side { top: 68px; }
+  .pr-palette :is(.pr-penrow, .pr-dots) { max-width: 100%; flex-wrap: wrap; justify-content: center; }
   .pr-shape-bar button, .pr-shape-panel .pr-pbtn, .pr-shape-panel .pr-ibtn { min-width: 44px; min-height: 44px; }
   .pr-shape-ui .pr-dot { width: 44px; height: 44px; }
   .pr-shape-ui .pr-width { width: 38px; height: 38px; }
