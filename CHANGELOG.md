@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.1.19 — 2026-12-03
+
+- 支持双指捏合缩放，保持双指中心对应的页面位置。抬起一指后可接着平移。
+- 在 PDF 阅读和手写时，横滑、横向笔画和手掌触碰不会拉出 Forsion 的左右侧栏。
+- 手写笔模式可提前开启，手指用于导航。缩放后立即落笔仍能对准页面。触屏工具栏加大了按钮的触控区域。
+
+- Pinch to zoom around the midpoint between your fingers. Lift one finger to continue panning.
+- Swipes and ink gestures that start in the PDF stay inside the reader, preventing the Forsion side panels from opening accidentally.
+- Turn on Pen mode before writing to use your fingers for navigation. The first stroke after zooming stays aligned with the page. Touch toolbar buttons have larger tap targets.
+
 ## 0.1.18 — 2026-11-27
 
 - 修复紧排行被合成一条下划线、下划线压到下一行，以及使用自定义页面单位的 PDF 批注错位。紧排行的同一条高亮只着色一次。
