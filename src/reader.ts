@@ -381,7 +381,13 @@ export class Reader {
   private setState(s: 'loading' | 'error' | 'ready'): void {
     const box = this.q('.pr-state')
     box.hidden = s === 'ready'
-    box.innerHTML = s === 'error' ? `<span>${esc(t('state.error'))}</span><button class="pr-btn" data-act="retry">${esc(t('state.retry'))}</button>` : esc(t('state.loading'))
+    box.setAttribute('role', s === 'error' ? 'alert' : 'status')
+    box.setAttribute('aria-live', s === 'error' ? 'assertive' : 'polite')
+    box.setAttribute('aria-atomic', 'true')
+    box.setAttribute('aria-busy', s === 'loading' ? 'true' : 'false')
+    box.innerHTML = s === 'error'
+      ? `<span>${esc(t('state.error'))}</span><button class="pr-btn" data-act="retry" aria-label="${esc(t('state.retry'))}">${esc(t('state.retry'))}</button>`
+      : esc(t('state.loading'))
     box.dataset.state = s
   }
 

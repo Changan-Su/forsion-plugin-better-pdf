@@ -29,6 +29,7 @@ const main = read('main.js')
 const manifest = JSON.parse(read('manifest.json'))
 const pkg = JSON.parse(read('package.json'))
 const css = read('src/style.css')
+const readerSource = read('src/reader.ts')
 
 // ── 1. 构建产物 ──
 await t('main.js 是裸 setup 体(顶层无 import/export),能被 new Function 构造', () => {
@@ -42,6 +43,9 @@ await t('main.js 和 src 同步(改了源码要重跑 node build.mjs)', async ()
 for (const [what, needle] of [['接管 .pdf', 'override:!0'], ['右栏视图', 'registerView'], ['白板层探测', 'mountBoard'], ['旁挂文件', '.annot.json'], ['pdf.js 样式作用域', '@scope (.pr-root)']]) {
   await t(`产物里有:${what}`, () => A.ok(main.includes(needle), `找不到 ${needle}`))
 }
+await t('PDF 加载状态可被辅助技术理解:busy/live/错误提示与重试名称', () => {
+  for (const needle of ['aria-busy', 'aria-live', 'aria-atomic', 'role', 'aria-label="${esc(t(\'state.retry\'))}"']) A.ok(readerSource.includes(needle), `缺少 ${needle}`)
+})
 
 // ── 2. 形状 ──
 await t('manifest 不声明 fileExtensions(.pdf 是接管,不是自有类型)', () => A.equal(manifest.fileExtensions, undefined))

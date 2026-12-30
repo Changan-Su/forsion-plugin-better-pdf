@@ -27,10 +27,22 @@ const vendorCss = {
   name: 'pdfjs-viewer-css',
   setup(b) {
     b.onLoad({ filter: /pdfjs-dist[\\/].*pdf_viewer\.css$/ }, async (a) => ({
-      contents: (await readFile(a.path, 'utf8')).replace(
+      contents: (await readFile(a.path, 'utf8')).replace(/\r\n?/g, '\n').replace(
         /^([ \t]*border-radius\s*:.*(?<![\w.])(?:[4-9]|[1-9]\d+)(?:\.\d+)?px\b.*)$/gm,
         '$1 /* forsion-style: off (pdf.js viewer stylesheet) */',
       ),
+      loader: 'text',
+    }))
+  },
+}
+
+// Keep embedded CSS deterministic across platforms. Git checks out source files
+// with the host's line ending, while the published bundle should stay byte-stable.
+const normalizedCss = {
+  name: 'normalized-css',
+  setup(b) {
+    b.onLoad({ filter: /\.css$/ }, async (a) => ({
+      contents: (await readFile(a.path, 'utf8')).replace(/\r\n?/g, '\n'),
       loader: 'text',
     }))
   },
@@ -49,7 +61,7 @@ export const options = {
   sourcemap: false,
   legalComments: 'none',
   loader: { '.css': 'text' },
-  plugins: [asText, vendorCss],
+  plugins: [asText, vendorCss, normalizedCss],
   metafile: true,
   logLevel: 'info',
 }
