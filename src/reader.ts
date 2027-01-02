@@ -332,6 +332,9 @@ export class Reader {
       // ponytail: PDF 里已有便签的图标用宿主那份(public/pdfjs-annot);没有这份图的宿主上只是图标缺失,换成随包图标再说。
       imageResourcesPath: 'pdfjs-annot/',
     })
+    // Match PDF.js's measurement canvas when /Lang is absent. The constructor
+    // clears lang, and PDF.js replaces this fallback if the PDF declares one.
+    this.q('.pdfViewer').lang = ''
     this.linkService.setViewer(this.viewer)
 
     // pdf.js 重画一页时会清掉页里它不认识的子节点(缩放时每页都来一次):批注层被摘掉就当场挂回去,不等重画完,免得闪。

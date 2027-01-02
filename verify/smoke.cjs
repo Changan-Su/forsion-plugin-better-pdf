@@ -110,15 +110,18 @@ async function launch(home, vault, backend) {
     for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(d, f), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
   }
   const app = await electron.launch({
-    args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK], cwd: DESK,
+    args: [`--user-data-dir=${userData}`, MARK_ALIGNMENT ? '--lang=en-GB' : '--lang=zh-CN', DESK], cwd: DESK,
     env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: backend, ...(STAGE ? null : { TANGU_HARNESS_QUIET: '1' }) }, // 摆台要看得见窗口
   })
   const win = await app.firstWindow()
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].setContentSize(1512, 950) })
   await win.waitForSelector('#root', { timeout: 30_000 }); await win.waitForTimeout(2500)
   // UI_ZOOM=1.1:走宿主自己的界面缩放(⌘+ 存的就是这个键)。台架默认 100%,而用户的开发实例常年 110% —— 偏移类问题只在这里看得见。
-  if (process.env.UI_ZOOM) {
-    await win.evaluate((z) => localStorage.setItem('forsion_ui_zoom', z), process.env.UI_ZOOM)
+  if (process.env.UI_ZOOM || MARK_ALIGNMENT) {
+    await win.evaluate(({ zoom, mixedLocale }) => {
+      if (zoom) localStorage.setItem('forsion_ui_zoom', zoom)
+      if (mixedLocale) localStorage.setItem('tangu_locale', 'zh')
+    }, { zoom: process.env.UI_ZOOM, mixedLocale: MARK_ALIGNMENT })
     await win.reload(); await win.waitForSelector('#root', { timeout: 30_000 }); await win.waitForTimeout(3500) // 等开屏结束再点
   }
   for (const label of ['跳过引导', 'Skip']) { const b = win.locator(`text=${label}`).first(); if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break } }
