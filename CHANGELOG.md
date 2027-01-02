@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.1.20 — 2027-01-02
+
+- 修复系统和 Forsion 界面语言不同时，部分 PDF 的选区和划线越靠近行尾偏移越大的问题。已保存的批注位置保持不变，划偏的部分需要重新标注。
+
+- Fixed a selection and markup offset that grew toward the end of a line in some PDFs when Forsion and the system used different languages. Existing annotations keep their positions. Reapply any misplaced marks to correct them.
+
 ## 0.1.19 — 2026-12-03
 
 - 支持双指捏合缩放，保持双指中心对应的页面位置。抬起一指后可接着平移。
