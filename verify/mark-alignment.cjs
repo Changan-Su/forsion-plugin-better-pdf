@@ -5,7 +5,8 @@ const { PDFDocument, PDFName, PDFNumber, StandardFonts } = require('pdf-lib')
 const firstLine = 'First narrow line'
 const secondLine = 'Second line has a different length'
 const scaledLine = 'Text on a page with a custom unit'
-const pageHeight = 792
+const pageWidth = 612, pageHeight = 792
+const lineX = 65
 const fontSize = 18
 const firstBaseline = 600
 const secondBaseline = 582
@@ -13,9 +14,9 @@ const secondBaseline = 582
 exports.makePdf = async (file) => {
   const pdf = await PDFDocument.create()
   const font = await pdf.embedFont(StandardFonts.Helvetica)
-  const page = pdf.addPage([612, pageHeight])
-  page.drawText(firstLine, { font, size: fontSize, x: 65, y: firstBaseline })
-  page.drawText(secondLine, { font, size: fontSize, x: 65, y: secondBaseline })
+  const page = pdf.addPage([pageWidth, pageHeight])
+  page.drawText(firstLine, { font, size: fontSize, x: lineX, y: firstBaseline })
+  page.drawText(secondLine, { font, size: fontSize, x: lineX, y: secondBaseline })
   const scaled = pdf.addPage([400, 510])
   scaled.setCropBox(13, 19, 351.7, 460.3)
   scaled.node.set(PDFName.of('UserUnit'), PDFNumber.of(2))
@@ -38,7 +39,8 @@ const aligned = (actual, expected) => actual.length === expected.length && actua
   ['left', 'top', 'right', 'bottom'].every((edge) => Math.abs(mark[edge] - expected[i][edge]) < 2))
 
 exports.verify = async ({ win, check, until, SHOTS, readSidecar }) => {
-  const marks = (page) => win.locator(`${selector(page)} .pr-marks:not(.pr-ghosts) > .pr-ul`)
+  const underlineSelector = '.pr-marks:not(.pr-ghosts) > .pr-ul'
+  const marks = (page) => win.locator(`${selector(page)} ${underlineSelector}`)
   const text = (page, value) => win.locator(`${selector(page)} .textLayer`).getByText(value, { exact: true })
   const closePalette = () => win.keyboard.press('Escape')
 
@@ -64,9 +66,36 @@ exports.verify = async ({ win, check, until, SHOTS, readSidecar }) => {
     await win.locator(`${selector(page)}`).screenshot({ path: path.join(SHOTS, `mark-alignment-${page}.png`) })
   }
 
-  await underline(1, [firstLine, secondLine])
   const fixture = await PDFDocument.create()
   const font = await fixture.embedFont(StandardFonts.Helvetica)
+  // Use the PDF's glyph advances, independent of the text layer used for hit testing.
+  const width = (s) => [...s].reduce((sum, char) => sum + font.widthOfTextAtSize(char, fontSize), 0)
+  const word = 'length'
+  const right = lineX + width(secondLine), left = right - width(word)
+  const line = text(1, secondLine)
+  await line.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  const canvas = await win.locator(`${selector(1)} .canvasWrapper canvas`).first().boundingBox()
+  const x = (pt) => canvas.x + pt * canvas.width / pageWidth
+  const y = canvas.y + (1 - (secondBaseline + fontSize * 0.35) / pageHeight) * canvas.height
+  await win.mouse.move(x(left + 1), y)
+  await win.mouse.down()
+  await win.mouse.move(x(right - 1), y, { steps: 12 })
+  await win.mouse.up()
+  // The SVG is replaced on the next animation frame after selectionchange.
+  const hit = await until(() => win.evaluate((selector) => {
+    const range = getSelection()
+    const band = document.querySelector(selector)?.getBoundingClientRect()
+    if (!band?.width || !range.rangeCount || Math.abs(band.width - range.getRangeAt(0).getBoundingClientRect().width) > 1) return null
+    return { selected: range.toString(), browser: navigator.language, ui: document.documentElement.lang, left: band.left, right: band.right }
+  }, `${selector(1)} .pr-selection path`))
+  check('A PDF without /Lang in a Chinese UI on English Chromium selects the visible last word',
+    hit?.browser.startsWith('en') && hit.ui.startsWith('zh') && hit.selected === word &&
+    Math.abs(hit.left - x(left)) < 3 && Math.abs(hit.right - x(right)) < 3,
+    JSON.stringify({ hit, expected: [x(left), x(right)] }))
+  await win.screenshot({ path: path.join(SHOTS, 'mark-alignment-word.png') })
+  await win.evaluate(() => getSelection().removeAllRanges())
+
+  await underline(1, [firstLine, secondLine])
   const nextInkTop = secondBaseline + font.heightAtSize(fontSize, { descender: false })
   const stroke = await marks(1).first().evaluate((mark, { pageHeight, firstBaseline, nextInkTop }) => {
     const page = mark.closest('.page').getBoundingClientRect()
@@ -98,8 +127,16 @@ exports.verify = async ({ win, check, until, SHOTS, readSidecar }) => {
   const span = text(2, scaledLine)
   await span.waitFor()
   await span.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-  const expected = [await box(span)]
-  const actual = await boxes(marks(2))
+  // PDF.js can reposition the page between frames during zoom. Read both boxes together.
+  const { expected, actual } = await span.evaluate((el, selector) => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const marks = el.closest('.page').querySelectorAll(selector)
+    return {
+      expected: [range.getBoundingClientRect().toJSON()],
+      actual: Array.from(marks, (mark) => mark.getBoundingClientRect().toJSON()),
+    }
+  }, underlineSelector)
   check('Custom page unit remains aligned after changing PDF zoom',
     aligned(actual, expected), JSON.stringify({ expected, actual }))
 
